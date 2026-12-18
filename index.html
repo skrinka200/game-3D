@@ -75,6 +75,38 @@
     <div id="loading"></div>
   </div>
 
+  <script>
+    // Diagnostika načítání: ukáže na obrazovce, proč se hra nespustila.
+    (function () {
+      var info = document.getElementById('loading');
+      var btn = document.getElementById('startBtn');
+      function show(msg) { info.style.opacity = 1; info.style.color = '#ffd2d2'; info.textContent = msg; }
+
+      if (location.protocol === 'file:') {
+        btn.textContent = 'Nelze spustit';
+        show('Stránka je otevřená přímo ze souboru (file://). Hra musí běžet z webu přes https:// (např. GitHub Pages, Netlify) nebo z lokálního serveru.');
+        return;
+      }
+      window.addEventListener('error', function (e) {
+        show('Chyba: ' + (e.message || (e.target && (e.target.src || e.target.href)) || 'nepodařilo se načíst soubor'));
+      }, true);
+      window.addEventListener('unhandledrejection', function (e) {
+        show('Chyba: ' + (e.reason && e.reason.message ? e.reason.message : e.reason));
+      });
+
+      setTimeout(function () {
+        if (!btn.disabled) return;
+        info.style.opacity = 1;
+        info.textContent = 'Načítání trvá dlouho, kontroluji soubory…';
+        var files = ['game.js', 'vendor/three.module.js', 'vendor/three.core.js'];
+        Promise.all(files.map(function (f) {
+          return fetch(f, { cache: 'no-store' }).then(function (r) {
+            return f + ': ' + r.status + ' ' + (r.headers.get('content-type') || '');
+          }).catch(function () { return f + ': nedostupný'; });
+        })).then(function (r) { show('Problém s načtením. ' + r.join(' | ')); });
+      }, 12000);
+    })();
+  </script>
   <script type="module" src="game.js"></script>
 </body>
 </html>
