@@ -1,6 +1,6 @@
 // Service worker: po první návštěvě hra funguje i offline.
 // Při změně souborů hry zvyš číslo verze, aby se stará cache zahodila.
-const CACHE = 'hra-3d-v2';
+const CACHE = 'hra-3d-v3';
 
 const ASSETS = [
   './',

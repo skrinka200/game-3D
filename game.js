@@ -139,6 +139,86 @@ for (const side of [1, -1]) {
 addBox(-0.7, 0.7, 0, 0.03, D / 2, D / 2 + 6, matStone, false);
 
 /* ------------------------------------------------------------------ *
+ *  Svět: silnice a zaparkované auto
+ * ------------------------------------------------------------------ */
+const roadZ = -15;
+const roadLength = 100;
+const roadWidth = 7;
+
+const road = new THREE.Mesh(
+  new THREE.PlaneGeometry(roadLength, roadWidth),
+  new THREE.MeshLambertMaterial({ color: 0x34383b })
+);
+road.rotation.x = -Math.PI / 2;
+road.position.set(0, 0.025, roadZ);
+scene.add(road);
+
+// Krajnice
+const lineMat = new THREE.MeshBasicMaterial({ color: 0xf2f0df });
+for (const side of [-1, 1]) {
+  const edge = new THREE.Mesh(new THREE.BoxGeometry(roadLength, 0.025, 0.12), lineMat);
+  edge.position.set(0, 0.045, roadZ + side * (roadWidth / 2 - 0.35));
+  scene.add(edge);
+}
+
+// Přerušovaná středová čára
+const dashMat = new THREE.MeshBasicMaterial({ color: 0xf4d45c });
+for (let x = -roadLength / 2 + 2; x < roadLength / 2; x += 6) {
+  const dash = new THREE.Mesh(new THREE.BoxGeometry(3, 0.03, 0.13), dashMat);
+  dash.position.set(x, 0.05, roadZ);
+  scene.add(dash);
+}
+
+// Jednoduché osobní auto – karoserie, okna, světla a kola
+const car = new THREE.Group();
+scene.add(car);
+car.position.set(10, 0, roadZ + 1.65);
+
+const carPaint = new THREE.MeshStandardMaterial({ color: 0xb51f2b, roughness: 0.38, metalness: 0.25 });
+const glassMat = new THREE.MeshStandardMaterial({ color: 0x243b4c, roughness: 0.2, metalness: 0.25 });
+const tireMat = new THREE.MeshLambertMaterial({ color: 0x17191b });
+const rimMat = new THREE.MeshStandardMaterial({ color: 0xbfc5c9, metalness: 0.75, roughness: 0.25 });
+const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfff0bd });
+const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xe51e2a });
+
+function carBox(w, h, d, material, x, y, z) {
+  const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  part.position.set(x, y, z);
+  car.add(part);
+  return part;
+}
+
+carBox(4.2, 0.72, 1.82, carPaint, 0, 0.72, 0);
+carBox(2.15, 0.78, 1.55, carPaint, -0.15, 1.38, 0);
+carBox(1.95, 0.58, 1.57, glassMat, -0.12, 1.43, 0);
+
+// Nárazníky a světla (předek auta směřuje k +X)
+carBox(0.16, 0.22, 1.9, tireMat, 2.12, 0.55, 0);
+carBox(0.12, 0.2, 1.9, tireMat, -2.12, 0.55, 0);
+for (const z of [-0.62, 0.62]) {
+  carBox(0.06, 0.2, 0.32, headlightMat, 2.19, 0.82, z);
+  carBox(0.06, 0.2, 0.32, tailLightMat, -2.19, 0.82, z);
+}
+
+// Kola jsou na obou stranách karoserie
+for (const x of [-1.35, 1.35]) {
+  for (const z of [-0.98, 0.98]) {
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 0.22, 20), tireMat);
+    wheel.rotation.x = Math.PI / 2;
+    wheel.position.set(x, 0.43, z);
+    car.add(wheel);
+
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.235, 16), rimMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(x, 0.43, z * 1.01);
+    car.add(rim);
+  }
+}
+
+// Auto má jednoduchou kolizi, aby jím hráč neprocházel.
+colliders.push({ minX: 10 - 2.25, maxX: 10 + 2.25, minZ: roadZ + 1.65 - 1.1, maxZ: roadZ + 1.65 + 1.1 });
+
+/* ------------------------------------------------------------------ *
  *  Svět: tráva (instancované stébla ve shlucích)
  * ------------------------------------------------------------------ */
 function mulberry32(seed) {
@@ -173,7 +253,8 @@ function buildGrass() {
     // bez trávy uvnitř domu a na cestičce
     const inHouse = Math.abs(cx) < W / 2 + 0.4 && Math.abs(cz) < D / 2 + 0.4;
     const onPath = Math.abs(cx) < 1.0 && cz > 0 && cz < D / 2 + 6.2;
-    if (inHouse || onPath) continue;
+    const onRoad = Math.abs(cz - roadZ) < roadWidth / 2 + 0.8;
+    if (inHouse || onPath || onRoad) continue;
 
     for (let b = 0; b < BLADES_PER_CLUMP; b++) {
       dummy.position.set(cx + (rand() - 0.5) * 0.5, 0, cz + (rand() - 0.5) * 0.5);
