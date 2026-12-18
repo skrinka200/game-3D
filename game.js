@@ -215,8 +215,13 @@ for (const x of [-1.35, 1.35]) {
   }
 }
 
-// Auto má jednoduchou kolizi, aby jím hráč neprocházel.
-colliders.push({ minX: 10 - 2.25, maxX: 10 + 2.25, minZ: roadZ + 1.65 - 1.1, maxZ: roadZ + 1.65 + 1.1 });
+// Kolize auta se řeší jen tehdy, když v něm hráč zrovna nesedí.
+const carStart = { x: car.position.x, z: car.position.z };
+let driving = false;
+let carHeading = 0;
+let carSpeed = 0;
+const CAR_MAX_SPEED = 18;
+const CAR_REVERSE_SPEED = 7;
 
 /* ------------------------------------------------------------------ *
  *  Svět: tráva (instancované stébla ve shlucích)
@@ -309,6 +314,18 @@ function resolveCollisions() {
       else player.z = b.maxZ + RADIUS;
     }
   }
+  // Zaparkované auto je překážka; při řízení se kolize vypne.
+  if (!driving) {
+    const b = { minX: car.position.x - 2.25, maxX: car.position.x + 2.25, minZ: car.position.z - 1.1, maxZ: car.position.z + 1.1 };
+    const cx = Math.max(b.minX, Math.min(player.x, b.maxX));
+    const cz = Math.max(b.minZ, Math.min(player.z, b.maxZ));
+    const dx = player.x - cx, dz = player.z - cz;
+    const d = Math.hypot(dx, dz);
+    if (d < RADIUS) {
+      if (d > 1e-5) { player.x = cx + dx / d * RADIUS; player.z = cz + dz / d * RADIUS; }
+      else player.x = b.maxX + RADIUS;
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -318,6 +335,29 @@ let started = false;
 const keys = {};
 window.addEventListener('keydown', (e) => { keys[e.code] = true; });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+// Nasednutí a vystoupení z auta klávesou E.
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'KeyE' || e.repeat || !started) return;
+  if (!driving) {
+    const distance = Math.hypot(player.x - car.position.x, player.z - car.position.z);
+    if (distance < 4.5) {
+      driving = true;
+      carSpeed = 0;
+      carHeading = car.rotation.y;
+      if (document.pointerLockElement !== canvas && !isTouch) canvas.requestPointerLock?.();
+      hintEl.textContent = 'Řízení: W/S = plyn a brzda, A/D = zatáčení, E = vystoupit.';
+      hintEl.classList.add('show');
+      setTimeout(() => hintEl.classList.remove('show'), 4500);
+    }
+  } else {
+    driving = false;
+    carSpeed = 0;
+    player.x = car.position.x - Math.cos(carHeading) * 3.2;
+    player.z = car.position.z + Math.sin(carHeading) * 3.2;
+    player.yaw = -carHeading - Math.PI / 2;
+  }
+});
 
 function look(dx, dy, sens) {
   player.yaw -= dx * sens;
@@ -403,8 +443,8 @@ const howEl = document.getElementById('how');
 const hintEl = document.getElementById('hint');
 
 const HELP = isTouch
-  ? 'Levý palec = chůze, pravý palec = rozhlížení.'
-  : 'WASD / šipky = chůze, Shift = běh, myš = rozhlížení (Esc = uvolnit myš).';
+  ? 'Levý palec = chůze, pravý palec = rozhlížení. U auta stiskni E.'
+  : 'WASD / šipky = chůze, Shift = běh, E = nasednout/vystoupit, myš = rozhlížení.';
 howEl.textContent = HELP;
 
 startBtn.disabled = false;
@@ -436,38 +476,54 @@ function frame(now) {
   last = now;
 
   if (started) {
-    // vstup: klávesnice + joystick
-    let strafe = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
-    let forward = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
-    strafe += move.x;
-    forward -= move.y; // joystick nahoru (záporné y) = vpřed
-
-    const len = Math.hypot(strafe, forward);
-    if (len > 1) { strafe /= len; forward /= len; }
-
-    const speed = keys.ShiftLeft || keys.ShiftRight ? SPRINT : WALK;
-    const sin = Math.sin(player.yaw);
-    const cos = Math.cos(player.yaw);
-    // vpřed = (-sin, -cos), vpravo = (cos, -sin)
-    player.x += (cos * strafe - sin * forward) * speed * dt;
-    player.z += (-sin * strafe - cos * forward) * speed * dt;
-
-    player.x = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.x));
-    player.z = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.z));
-    resolveCollisions();
-
-    // jemné pohupování kamery při chůzi
-    const moving = Math.min(len, 1);
-    player.bob += dt * 9 * moving;
-    camera.position.y = EYE + Math.sin(player.bob) * 0.035 * moving;
+    if (driving) {
+      // Jednoduché řízení s akcelerací, brzděním a zatáčením.
+      const throttle = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+      const steer = (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0);
+      if (throttle > 0) carSpeed = Math.min(CAR_MAX_SPEED, carSpeed + 10 * dt);
+      else if (throttle < 0) carSpeed = Math.max(-CAR_REVERSE_SPEED, carSpeed - 13 * dt);
+      else carSpeed *= Math.pow(0.975, dt * 60);
+      if (Math.abs(carSpeed) < 0.08) carSpeed = 0;
+      carHeading += steer * Math.min(Math.abs(carSpeed) / 8, 1) * 1.65 * dt * (carSpeed >= 0 ? 1 : -1);
+      car.position.x += Math.cos(carHeading) * carSpeed * dt;
+      car.position.z -= Math.sin(carHeading) * carSpeed * dt;
+      car.position.x = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, car.position.x));
+      car.position.z = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, car.position.z));
+      car.rotation.y = carHeading;
+      // Kamera jede za autem a dívá se na něj.
+      const camDistance = 8;
+      camera.position.set(car.position.x - Math.cos(carHeading) * camDistance, 4.2, car.position.z + Math.sin(carHeading) * camDistance);
+      camera.lookAt(car.position.x, 1.0, car.position.z);
+    } else {
+      // vstup: klávesnice + joystick
+      let strafe = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+      let forward = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+      strafe += move.x;
+      forward -= move.y;
+      const len = Math.hypot(strafe, forward);
+      if (len > 1) { strafe /= len; forward /= len; }
+      const speed = keys.ShiftLeft || keys.ShiftRight ? SPRINT : WALK;
+      const sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
+      player.x += (cos * strafe - sin * forward) * speed * dt;
+      player.z += (-sin * strafe - cos * forward) * speed * dt;
+      player.x = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.x));
+      player.z = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.z));
+      resolveCollisions();
+      const moving = Math.min(len, 1);
+      player.bob += dt * 9 * moving;
+      camera.position.y = EYE + Math.sin(player.bob) * 0.035 * moving;
+      camera.position.x = player.x;
+      camera.position.z = player.z;
+      camera.rotation.y = player.yaw;
+      camera.rotation.x = player.pitch;
+    }
   } else {
     camera.position.y = EYE;
+    camera.position.x = player.x;
+    camera.position.z = player.z;
+    camera.rotation.y = player.yaw;
+    camera.rotation.x = player.pitch;
   }
-
-  camera.position.x = player.x;
-  camera.position.z = player.z;
-  camera.rotation.y = player.yaw;
-  camera.rotation.x = player.pitch;
 
   renderer.render(scene, camera);
 }
