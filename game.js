@@ -1,0 +1,394 @@
+import * as THREE from './vendor/three.module.js';
+
+/* ------------------------------------------------------------------ *
+ *  PWA – registrace service workeru (offline + instalace na plochu)
+ * ------------------------------------------------------------------ */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./service-worker.js').catch((err) => console.warn('Service worker:', err));
+  });
+}
+
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+
+/* ------------------------------------------------------------------ *
+ *  Renderer, scéna, kamera
+ * ------------------------------------------------------------------ */
+const canvas = document.getElementById('game');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+
+const SKY = 0x9fd4f5;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 25, 80);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 200);
+camera.rotation.order = 'YXZ'; // nejdřív otáčení doleva/doprava, pak nahoru/dolů
+
+scene.add(new THREE.HemisphereLight(0xdff1ff, 0xb5ad98, 1.3));
+const sun = new THREE.DirectionalLight(0xfff2d6, 1.7);
+sun.position.set(30, 50, 20);
+scene.add(sun);
+
+function onResize() {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', onResize);
+window.addEventListener('orientationchange', () => setTimeout(onResize, 200));
+
+/* ------------------------------------------------------------------ *
+ *  Svět: země
+ * ------------------------------------------------------------------ */
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(400, 400),
+  new THREE.MeshLambertMaterial({ color: 0x3f7f32 })
+);
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+
+/* ------------------------------------------------------------------ *
+ *  Svět: jednoduchý dům (stěny s dveřmi a oknem, střecha)
+ * ------------------------------------------------------------------ */
+const W = 6;      // šířka domu (osa x)
+const D = 5;      // hloubka domu (osa z)
+const H = 2.6;    // výška stěn
+const T = 0.2;    // tloušťka stěn
+const DOOR_W = 1.1, DOOR_H = 2.1;
+
+const matWall = new THREE.MeshLambertMaterial({ color: 0xe8dcc0 });
+const matRoof = new THREE.MeshLambertMaterial({ color: 0xa5472f });
+const matFloor = new THREE.MeshLambertMaterial({ color: 0x8a6a45 });
+const matCeil = new THREE.MeshLambertMaterial({ color: 0xf2ede0 });
+const matStone = new THREE.MeshLambertMaterial({ color: 0x9a9a92 });
+const matGlass = new THREE.MeshLambertMaterial({ color: 0x9fd0ff, transparent: true, opacity: 0.35 });
+
+const house = new THREE.Group();
+scene.add(house);
+
+/** Kolizní obdélníky (pohled shora), proti kterým se hráč zastavuje. */
+const colliders = [];
+
+function addBox(x0, x1, y0, y1, z0, z1, material, collide = true) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0), material);
+  mesh.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+  house.add(mesh);
+  // koliduje jen to, co sahá od země (překlad nad dveřmi / okno nad parapetem hráči nepřekáží)
+  if (collide && y0 <= 0.01) colliders.push({ minX: x0, maxX: x1, minZ: z0, maxZ: z1 });
+  return mesh;
+}
+
+// podlaha a strop
+addBox(-W / 2, W / 2, 0, 0.04, -D / 2, D / 2, matFloor, false);
+addBox(-W / 2, W / 2, H, H + 0.1, -D / 2, D / 2, matCeil, false);
+
+// přední stěna (z = +D/2) s dveřmi uprostřed
+const zF = D / 2;
+addBox(-W / 2, -DOOR_W / 2, 0, H, zF - T, zF, matWall);
+addBox(DOOR_W / 2, W / 2, 0, H, zF - T, zF, matWall);
+addBox(-DOOR_W / 2, DOOR_W / 2, DOOR_H, H, zF - T, zF, matWall);
+
+// zadní stěna (z = -D/2) s oknem
+const zB = -D / 2;
+const WIN_W = 0.7, WIN_Y0 = 1.0, WIN_Y1 = 1.9;
+addBox(-W / 2, -WIN_W, 0, H, zB, zB + T, matWall);
+addBox(WIN_W, W / 2, 0, H, zB, zB + T, matWall);
+addBox(-WIN_W, WIN_W, 0, WIN_Y0, zB, zB + T, matWall);
+addBox(-WIN_W, WIN_W, WIN_Y1, H, zB, zB + T, matWall);
+const glass = new THREE.Mesh(new THREE.PlaneGeometry(WIN_W * 2, WIN_Y1 - WIN_Y0), matGlass);
+glass.position.set(0, (WIN_Y0 + WIN_Y1) / 2, zB + T / 2);
+house.add(glass);
+
+// boční stěny
+addBox(-W / 2, -W / 2 + T, 0, H, zB, zF, matWall);
+addBox(W / 2 - T, W / 2, 0, H, zB, zF, matWall);
+
+// sedlová střecha (hřeben podél osy x)
+const RISE = 1.6;
+const OVER = 0.35;                       // přesah střechy
+const angle = Math.atan2(RISE, D / 2);   // sklon
+const span = D / 2 + OVER;               // vodorovný dosah jedné plochy
+const panelLen = span / Math.cos(angle);
+const panelY = H + RISE - (span / 2) * Math.tan(angle) + 0.06;
+for (const side of [1, -1]) {
+  const panel = new THREE.Mesh(new THREE.BoxGeometry(W + 0.5, 0.12, panelLen), matRoof);
+  panel.position.set(0, panelY, side * span / 2);
+  panel.rotation.x = side * angle;
+  house.add(panel);
+}
+
+// štíty (trojúhelníky) na krajích střechy
+const gableShape = new THREE.Shape();
+gableShape.moveTo(-D / 2, 0);
+gableShape.lineTo(D / 2, 0);
+gableShape.lineTo(0, RISE);
+gableShape.closePath();
+const gableGeo = new THREE.ShapeGeometry(gableShape);
+const gableMat = new THREE.MeshLambertMaterial({ color: 0xe8dcc0, side: THREE.DoubleSide });
+for (const side of [1, -1]) {
+  const gable = new THREE.Mesh(gableGeo, gableMat);
+  gable.rotation.y = Math.PI / 2;
+  gable.position.set(side * (W / 2 - T / 2), H, 0);
+  house.add(gable);
+}
+
+// kamenná cestička ke dveřím
+addBox(-0.7, 0.7, 0, 0.03, D / 2, D / 2 + 6, matStone, false);
+
+/* ------------------------------------------------------------------ *
+ *  Svět: tráva (instancované stébla ve shlucích)
+ * ------------------------------------------------------------------ */
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildGrass() {
+  const rand = mulberry32(1337);
+  const CLUMPS = 3200;
+  const BLADES_PER_CLUMP = 4;
+  const RADIUS = 32;
+
+  const blade = new THREE.ConeGeometry(0.045, 0.55, 3, 1, true);
+  blade.translate(0, 0.275, 0);
+  const mesh = new THREE.InstancedMesh(blade, new THREE.MeshLambertMaterial({ color: 0xffffff }), CLUMPS * BLADES_PER_CLUMP);
+
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  let n = 0;
+
+  for (let c = 0; c < CLUMPS; c++) {
+    const r = Math.sqrt(rand()) * RADIUS;
+    const a = rand() * Math.PI * 2;
+    const cx = Math.cos(a) * r;
+    const cz = Math.sin(a) * r;
+
+    // bez trávy uvnitř domu a na cestičce
+    const inHouse = Math.abs(cx) < W / 2 + 0.4 && Math.abs(cz) < D / 2 + 0.4;
+    const onPath = Math.abs(cx) < 1.0 && cz > 0 && cz < D / 2 + 6.2;
+    if (inHouse || onPath) continue;
+
+    for (let b = 0; b < BLADES_PER_CLUMP; b++) {
+      dummy.position.set(cx + (rand() - 0.5) * 0.5, 0, cz + (rand() - 0.5) * 0.5);
+      dummy.rotation.set((rand() - 0.5) * 0.5, rand() * Math.PI * 2, (rand() - 0.5) * 0.5);
+      dummy.scale.set(0.8 + rand() * 0.6, 0.6 + rand() * 0.9, 0.8 + rand() * 0.6);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(n, dummy.matrix);
+      color.setHSL(0.22 + rand() * 0.1, 0.5 + rand() * 0.25, 0.26 + rand() * 0.2);
+      mesh.setColorAt(n, color);
+      n++;
+    }
+  }
+  mesh.count = n;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  scene.add(mesh);
+}
+buildGrass();
+
+/* ------------------------------------------------------------------ *
+ *  Hráč (první osoba)
+ * ------------------------------------------------------------------ */
+const EYE = 1.7;
+const RADIUS = 0.35;
+const WALK = 3.2;
+const SPRINT = 5.5;
+const WORLD_LIMIT = 45;
+
+const player = { x: 0, z: 9, yaw: 0, pitch: 0, bob: 0 };
+
+function resolveCollisions() {
+  for (const b of colliders) {
+    const cx = Math.max(b.minX, Math.min(player.x, b.maxX));
+    const cz = Math.max(b.minZ, Math.min(player.z, b.maxZ));
+    const dx = player.x - cx;
+    const dz = player.z - cz;
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= RADIUS * RADIUS) continue;
+
+    if (d2 > 1e-8) {
+      const d = Math.sqrt(d2);
+      player.x = cx + (dx / d) * RADIUS;
+      player.z = cz + (dz / d) * RADIUS;
+    } else {
+      // střed hráče je uvnitř boxu – vytlač ho nejkratším směrem
+      const l = player.x - b.minX, r = b.maxX - player.x;
+      const t = player.z - b.minZ, f = b.maxZ - player.z;
+      const m = Math.min(l, r, t, f);
+      if (m === l) player.x = b.minX - RADIUS;
+      else if (m === r) player.x = b.maxX + RADIUS;
+      else if (m === t) player.z = b.minZ - RADIUS;
+      else player.z = b.maxZ + RADIUS;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Ovládání: klávesnice + myš (PC), dotyk (mobil)
+ * ------------------------------------------------------------------ */
+let started = false;
+const keys = {};
+window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+function look(dx, dy, sens) {
+  player.yaw -= dx * sens;
+  player.pitch -= dy * sens;
+  player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch));
+}
+
+// myš s pointer lock (PC)
+document.addEventListener('mousemove', (e) => {
+  if (started && document.pointerLockElement === canvas) look(e.movementX, e.movementY, 0.0022);
+});
+
+// dotyk: levá půlka obrazovky = chůze (joystick), pravá půlka = rozhlížení
+const stickBase = document.getElementById('stickBase');
+const stickKnob = document.getElementById('stickKnob');
+const STICK_MAX = 60;
+const move = { x: 0, y: 0 };
+let moveId = null;
+let lookId = null;
+let stickOrigin = { x: 0, y: 0 };
+let lastLook = { x: 0, y: 0 };
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (!started) return;
+
+  if (e.pointerType === 'mouse') {
+    if (document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
+    return;
+  }
+
+  canvas.setPointerCapture?.(e.pointerId);
+  if (e.clientX < window.innerWidth / 2 && moveId === null) {
+    moveId = e.pointerId;
+    stickOrigin = { x: e.clientX, y: e.clientY };
+    stickBase.style.left = e.clientX + 'px';
+    stickBase.style.top = e.clientY + 'px';
+    stickBase.style.display = 'block';
+    stickKnob.style.transform = 'translate(0, 0)';
+  } else if (e.clientX >= window.innerWidth / 2 && lookId === null) {
+    lookId = e.pointerId;
+    lastLook = { x: e.clientX, y: e.clientY };
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (e.pointerId === moveId) {
+    let dx = e.clientX - stickOrigin.x;
+    let dy = e.clientY - stickOrigin.y;
+    const len = Math.hypot(dx, dy);
+    if (len > STICK_MAX) { dx = (dx / len) * STICK_MAX; dy = (dy / len) * STICK_MAX; }
+    move.x = dx / STICK_MAX;
+    move.y = dy / STICK_MAX;
+    stickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+  } else if (e.pointerId === lookId) {
+    look(e.clientX - lastLook.x, e.clientY - lastLook.y, 0.005);
+    lastLook = { x: e.clientX, y: e.clientY };
+  }
+});
+
+function endPointer(e) {
+  if (e.pointerId === moveId) {
+    moveId = null;
+    move.x = 0;
+    move.y = 0;
+    stickBase.style.display = 'none';
+  } else if (e.pointerId === lookId) {
+    lookId = null;
+  }
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+
+// žádné kontextové menu, žádný pinch-zoom na iOS
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+/* ------------------------------------------------------------------ *
+ *  Úvodní obrazovka
+ * ------------------------------------------------------------------ */
+const startEl = document.getElementById('start');
+const startBtn = document.getElementById('startBtn');
+const howEl = document.getElementById('how');
+const hintEl = document.getElementById('hint');
+
+const HELP = isTouch
+  ? 'Levý palec = chůze, pravý palec = rozhlížení.'
+  : 'WASD / šipky = chůze, Shift = běh, myš = rozhlížení (Esc = uvolnit myš).';
+howEl.textContent = HELP;
+
+startBtn.disabled = false;
+startBtn.textContent = 'Hrát';
+
+startBtn.addEventListener('click', async () => {
+  startEl.classList.add('hidden');
+  started = true;
+
+  if (isTouch) {
+    try { await document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }); } catch (_) { /* iOS apod. */ }
+    try { await screen.orientation?.lock?.('landscape'); } catch (_) { /* nepodporováno */ }
+  } else {
+    canvas.requestPointerLock?.();
+  }
+
+  hintEl.textContent = HELP;
+  hintEl.classList.add('show');
+  setTimeout(() => hintEl.classList.remove('show'), 5000);
+});
+
+/* ------------------------------------------------------------------ *
+ *  Hlavní smyčka
+ * ------------------------------------------------------------------ */
+let last = performance.now();
+
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+
+  if (started) {
+    // vstup: klávesnice + joystick
+    let strafe = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+    let forward = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+    strafe += move.x;
+    forward -= move.y; // joystick nahoru (záporné y) = vpřed
+
+    const len = Math.hypot(strafe, forward);
+    if (len > 1) { strafe /= len; forward /= len; }
+
+    const speed = keys.ShiftLeft || keys.ShiftRight ? SPRINT : WALK;
+    const sin = Math.sin(player.yaw);
+    const cos = Math.cos(player.yaw);
+    // vpřed = (-sin, -cos), vpravo = (cos, -sin)
+    player.x += (cos * strafe - sin * forward) * speed * dt;
+    player.z += (-sin * strafe - cos * forward) * speed * dt;
+
+    player.x = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.x));
+    player.z = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, player.z));
+    resolveCollisions();
+
+    // jemné pohupování kamery při chůzi
+    const moving = Math.min(len, 1);
+    player.bob += dt * 9 * moving;
+    camera.position.y = EYE + Math.sin(player.bob) * 0.035 * moving;
+  } else {
+    camera.position.y = EYE;
+  }
+
+  camera.position.x = player.x;
+  camera.position.z = player.z;
+  camera.rotation.y = player.yaw;
+  camera.rotation.x = player.pitch;
+
+  renderer.render(scene, camera);
+}
+
+renderer.setAnimationLoop(frame);
