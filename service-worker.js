@@ -1,17 +1,17 @@
 // Service worker: po první návštěvě hra funguje i offline.
 // Při změně souborů hry zvyš číslo verze, aby se stará cache zahodila.
-const CACHE = 'hra-3d-v1';
+const CACHE = 'hra-3d-v2';
 
 const ASSETS = [
   './',
   './index.html',
   './game.js',
   './manifest.json',
-  './vendor/three.module.js',
-  './vendor/three.core.js',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png',
+  './three.module.js',
+  './three.core.js',
+  './icon-192.png',
+  './icon-512.png',
+  './icon-maskable-512.png',
 ];
 
 self.addEventListener('install', (event) => {

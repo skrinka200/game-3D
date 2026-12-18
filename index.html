@@ -9,8 +9,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="3D hra">
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="icons/icon-192.png">
-  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
   <title>Moje 3D hra</title>
   <style>
     html, body {
@@ -98,7 +98,7 @@
         if (!btn.disabled) return;
         info.style.opacity = 1;
         info.textContent = 'Načítání trvá dlouho, kontroluji soubory…';
-        var files = ['game.js', 'vendor/three.module.js', 'vendor/three.core.js'];
+        var files = ['game.js', 'three.module.js', 'three.core.js'];
         Promise.all(files.map(function (f) {
           return fetch(f, { cache: 'no-store' }).then(function (r) {
             return f + ': ' + r.status + ' ' + (r.headers.get('content-type') || '');

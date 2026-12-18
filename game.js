@@ -1,4 +1,4 @@
-import * as THREE from './vendor/three.module.js';
+import * as THREE from './three.module.js';
 
 /* ------------------------------------------------------------------ *
  *  PWA – registrace service workeru (offline + instalace na plochu)
